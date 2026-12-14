@@ -15,8 +15,12 @@
  */
 package com.infinity.updater.model;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public class UpdateBase implements UpdateBaseInfo {
 
+    private List<String> mDownloadParts = new ArrayList<>();
     private String mName;
     private String mDownloadUrl;
     private String mDownloadId;
@@ -36,6 +40,9 @@ public class UpdateBase implements UpdateBaseInfo {
         mType = update.getType();
         mVersion = update.getVersion();
         mFileSize = update.getFileSize();
+        if (update.getDownloadParts() != null) {
+            mDownloadParts = new ArrayList<>(update.getDownloadParts());
+        }
     }
 
     @Override
@@ -99,5 +106,14 @@ public class UpdateBase implements UpdateBaseInfo {
 
     public void setFileSize(long fileSize) {
         mFileSize = fileSize;
+    }
+
+    @Override
+    public List<String> getDownloadParts() {
+        return mDownloadParts;
+    }
+
+    public void setDownloadParts(List<String> downloadParts) {
+        mDownloadParts = downloadParts != null ? downloadParts : new ArrayList<>();
     }
 }

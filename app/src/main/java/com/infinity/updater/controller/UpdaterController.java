@@ -32,8 +32,15 @@ import com.infinity.updater.model.Update;
 import com.infinity.updater.model.UpdateInfo;
 import com.infinity.updater.model.UpdateStatus;
 
+import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -65,6 +72,7 @@ public class UpdaterController {
 
     private int mActiveDownloads = 0;
     private final Set<String> mVerifyingUpdates = new HashSet<>();
+    private final Set<String> mMultiPartDownloads = new HashSet<>();
 
     public static synchronized UpdaterController getInstance(Context context) {
         if (sUpdaterController == null) {
@@ -373,6 +381,10 @@ public class UpdaterController {
             Log.d(TAG, "Changing name with " + destination.getName());
         }
         update.setFile(destination);
+        if (!update.getDownloadParts().isEmpty()) {
+            startMultiPartDownload(downloadId, entry, update);
+            return;
+        }
         DownloadClient downloadClient;
         try {
             downloadClient = new DownloadClient.Builder()
@@ -407,6 +419,10 @@ public class UpdaterController {
             return;
         }
         Update update = entry.mUpdate;
+        if (!update.getDownloadParts().isEmpty()) {
+            startMultiPartDownload(downloadId, entry, update);
+            return;
+        }
         File file = update.getFile();
         if (file == null || !file.exists()) {
             Log.e(TAG, "The destination file of " + downloadId + " doesn't exist, can't resume");
@@ -449,6 +465,19 @@ public class UpdaterController {
             return;
         }
 
+        synchronized (mMultiPartDownloads) {
+            if (mMultiPartDownloads.contains(downloadId)) {
+                mMultiPartDownloads.remove(downloadId);
+                DownloadEntry multiEntry = mDownloads.get(downloadId);
+                if (multiEntry != null) {
+                    multiEntry.mUpdate.setStatus(UpdateStatus.PAUSED);
+                    multiEntry.mUpdate.setEta(0);
+                    multiEntry.mUpdate.setSpeed(0);
+                    notifyUpdateChange(downloadId);
+                }
+                return;
+            }
+        }
         DownloadEntry entry = mDownloads.get(downloadId);
         if (entry != null) {
             entry.mDownloadClient.cancel();
@@ -457,6 +486,151 @@ public class UpdaterController {
             entry.mUpdate.setEta(0);
             entry.mUpdate.setSpeed(0);
             notifyUpdateChange(downloadId);
+        }
+    }
+
+    /**
+     * Downloads an update that is published as several parts and joins them back
+     * together. Used for packages that are larger than the file size limit of
+     * the release hosting.
+     */
+    private void startMultiPartDownload(final String downloadId, final DownloadEntry entry,
+            final Update update) {
+        final List<String> parts = new ArrayList<>(update.getDownloadParts());
+        final File destination = update.getFile();
+        synchronized (mMultiPartDownloads) {
+            if (!mMultiPartDownloads.add(downloadId)) {
+                return;
+            }
+        }
+        mWakeLock.acquire();
+        new Thread(() -> {
+            try {
+                long total = 0;
+                for (String part : parts) {
+                    total += getRemoteFileSize(part);
+                }
+                if (total > 0) {
+                    update.setFileSize(total);
+                }
+                long downloaded = 0;
+                long startTime = SystemClock.elapsedRealtime();
+                for (int i = 0; i < parts.size(); i++) {
+                    if (!isMultiPartDownloadActive(downloadId)) {
+                        update.setStatus(UpdateStatus.PAUSED);
+                        notifyUpdateChange(downloadId);
+                        return;
+                    }
+                    File partFile = new File(mDownloadRoot, update.getName() + ".part" + (i + 1));
+                    long partSize = downloadPart(parts.get(i), partFile, update, downloaded, total,
+                            startTime, downloadId);
+                    downloaded += partSize;
+                }
+                joinParts(parts.size(), update.getName(), destination);
+                update.setProgress(100);
+                update.setEta(0);
+                update.setSpeed(0);
+                notifyDownloadProgress(downloadId);
+                update.setStatus(UpdateStatus.VERIFYING);
+                verifyUpdateAsync(downloadId);
+            } catch (Exception e) {
+                Log.e(TAG, "Multi part download failed", e);
+                update.setStatus(UpdateStatus.PAUSED_ERROR);
+                notifyUpdateChange(downloadId);
+            } finally {
+                synchronized (mMultiPartDownloads) {
+                    mMultiPartDownloads.remove(downloadId);
+                }
+                mWakeLock.release();
+            }
+        }).start();
+    }
+
+    private boolean isMultiPartDownloadActive(String downloadId) {
+        synchronized (mMultiPartDownloads) {
+            return mMultiPartDownloads.contains(downloadId);
+        }
+    }
+
+    private long getRemoteFileSize(String url) {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(url).openConnection();
+            connection.setRequestMethod("HEAD");
+            connection.setInstanceFollowRedirects(true);
+            connection.setConnectTimeout(30000);
+            connection.connect();
+            long length = connection.getContentLengthLong();
+            return length > 0 ? length : 0;
+        } catch (Exception e) {
+            Log.w(TAG, "Could not get the size of " + url);
+            return 0;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    private long downloadPart(String url, File partFile, Update update, long alreadyDownloaded,
+            long totalSize, long startTime, String downloadId) throws Exception {
+        long existing = partFile.exists() ? partFile.length() : 0;
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        connection.setInstanceFollowRedirects(true);
+        connection.setConnectTimeout(30000);
+        connection.setReadTimeout(60000);
+        if (existing > 0) {
+            connection.setRequestProperty("Range", "bytes=" + existing + "-");
+        }
+        int status = connection.getResponseCode();
+        if (status != HttpURLConnection.HTTP_OK
+                && status != HttpURLConnection.HTTP_PARTIAL) {
+            connection.disconnect();
+            throw new IOException("Unexpected HTTP status " + status + " for " + url);
+        }
+        long written = existing;
+        long lastReport = SystemClock.elapsedRealtime();
+        try (InputStream in = new BufferedInputStream(connection.getInputStream());
+                OutputStream out = new FileOutputStream(partFile, existing > 0)) {
+            byte[] buffer = new byte[128 * 1024];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+                written += read;
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastReport > 500) {
+                    lastReport = now;
+                    long speed = (written - alreadyDownloaded) * 1000
+                            / Math.max(1, now - startTime);
+                    update.setProgress(totalSize > 0
+                            ? (int) Math.min(100, written * 100 / totalSize) : 0);
+                    update.setSpeed(speed);
+                    long remaining = totalSize > 0 ? totalSize - written : 0;
+                    update.setEta(speed > 0 ? remaining / speed : 0);
+                    notifyDownloadProgress(downloadId);
+                }
+            }
+            out.flush();
+        } finally {
+            connection.disconnect();
+        }
+        return written;
+    }
+
+    private void joinParts(int partCount, String name, File destination) throws IOException {
+        try (OutputStream out = new FileOutputStream(destination)) {
+            for (int i = 1; i <= partCount; i++) {
+                File partFile = new File(mDownloadRoot, name + ".part" + i);
+                try (InputStream in = new BufferedInputStream(new FileInputStream(partFile))) {
+                    byte[] buffer = new byte[128 * 1024];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                    }
+                }
+                //noinspection ResultOfMethodCallIgnored
+                partFile.delete();
+            }
         }
     }
 

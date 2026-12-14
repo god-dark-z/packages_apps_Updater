@@ -90,6 +90,16 @@ public class Utils {
         update.setDownloadId(object.getString("md5"));
         update.setFileSize(object.getLong("size"));
         update.setDownloadUrl(object.getString("download"));
+        if (object.has("parts")) {
+            JSONArray parts = object.getJSONArray("parts");
+            List<String> partUrls = new ArrayList<>();
+            for (int i = 0; i < parts.length(); i++) {
+                partUrls.add(parts.getString(i));
+            }
+            update.setDownloadParts(partUrls);
+            Log.d(TAG, "Update " + update.getName() + " is published in "
+                    + partUrls.size() + " parts");
+        }
         update.setVersion(object.getString("version"));
         return update;
     }

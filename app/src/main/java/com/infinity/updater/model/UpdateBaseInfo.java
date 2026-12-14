@@ -15,6 +15,8 @@
  */
 package com.infinity.updater.model;
 
+import java.util.List;
+
 public interface UpdateBaseInfo {
     String getName();
 
@@ -29,4 +31,6 @@ public interface UpdateBaseInfo {
     String getDownloadUrl();
 
     long getFileSize();
+
+    List<String> getDownloadParts();
 }

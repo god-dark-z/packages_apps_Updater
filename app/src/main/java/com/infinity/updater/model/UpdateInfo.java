@@ -16,6 +16,7 @@
 package com.infinity.updater.model;
 
 import java.io.File;
+import java.util.List;
 
 public interface UpdateInfo extends UpdateBaseInfo {
     UpdateStatus getStatus();
@@ -37,4 +38,6 @@ public interface UpdateInfo extends UpdateBaseInfo {
     boolean getAvailableOnline();
 
     boolean getFinalizing();
+
+    void setDownloadParts(List<String> downloadParts);
 }
