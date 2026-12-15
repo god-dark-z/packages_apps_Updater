@@ -591,13 +591,40 @@ public class UpdatesActivity extends UpdatesListActivity implements UpdateImport
     private void downloadUpdatesList(final boolean manualRefresh) {
         final File jsonFile = Utils.getCachedUpdateList(this);
         final File jsonFileTmp = new File(jsonFile.getAbsolutePath() + UUID.randomUUID());
-        String url = Utils.getServerURL(this);
-        Log.d(TAG, "Checking " + url);
+        final List<String> urls = Utils.getServerURLs(this);
+        Log.d(TAG, "Checking " + urls);
+        downloadUpdatesList(urls, 0, jsonFile, jsonFileTmp, manualRefresh);
+    }
+
+    /**
+     * Fetch the update metadata, trying every mirror in order. The first mirror
+     * that answers wins; only when all of them fail is the check reported as
+     * failed.
+     */
+    private void downloadUpdatesList(final List<String> urls, final int index,
+            final File jsonFile, final File jsonFileTmp, final boolean manualRefresh) {
+        if (index >= urls.size()) {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                showSnackbar(R.string.snack_updates_check_failed, Snackbar.LENGTH_LONG);
+                refreshAnimationStop();
+            });
+            return;
+        }
+
+        final String url = urls.get(index);
 
         DownloadClient.DownloadCallback callback = new DownloadClient.DownloadCallback() {
             @Override
             public void onFailure(final boolean cancelled) {
-                Log.e(TAG, "Could not download updates list");
+                Log.e(TAG, "Could not download updates list from " + url);
+                if (!cancelled && index + 1 < urls.size()) {
+                    Log.d(TAG, "Trying the next metadata mirror");
+                    downloadUpdatesList(urls, index + 1, jsonFile, jsonFileTmp, manualRefresh);
+                    return;
+                }
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) {
                         return;
@@ -619,7 +646,7 @@ public class UpdatesActivity extends UpdatesListActivity implements UpdateImport
                     if (isFinishing() || isDestroyed()) {
                         return;
                     }
-                    Log.d(TAG, "List downloaded");
+                    Log.d(TAG, "List downloaded from " + url);
                     processNewJson(jsonFile, jsonFileTmp, manualRefresh);
                     refreshAnimationStop();
                 });
@@ -634,8 +661,8 @@ public class UpdatesActivity extends UpdatesListActivity implements UpdateImport
                     .setDownloadCallback(callback)
                     .build();
         } catch (IOException exception) {
-            Log.e(TAG, "Could not build download client");
-            showSnackbar(R.string.snack_updates_check_failed, Snackbar.LENGTH_LONG);
+            Log.e(TAG, "Could not build download client for " + url, exception);
+            downloadUpdatesList(urls, index + 1, jsonFile, jsonFileTmp, manualRefresh);
             return;
         }
 

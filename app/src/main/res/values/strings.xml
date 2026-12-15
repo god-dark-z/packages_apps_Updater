@@ -32,6 +32,7 @@
           {device} - Device name
     -->
     <string name="updater_server_url" translatable="false">https://raw.githubusercontent.com/god-dark-z/infinity-x-updater/{device}.json</string>
+    <string name="updater_server_url_mirror" translatable="false">https://pub-1fdd11e5d0d64a09a0d385ac24b344fb.r2.dev/ota/{device}/updates.json</string>
 
     <string name="verification_failed_notification">Verification failed</string>
     <string name="verifying_download_notification">Verifying update</string>

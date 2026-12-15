@@ -156,6 +156,31 @@ public class Utils {
         return serverUrl.replace("{device}", device);
     }
 
+    /**
+     * Metadata mirrors, in the order they should be tried.
+     *
+     * The primary URL is the GitHub raw copy; the mirror is our own Cloudflare
+     * R2 copy. Some mobile networks cannot reach raw.githubusercontent.com, which
+     * made the updater report "update check failed" even though the metadata
+     * was live. Trying both makes the check work regardless of the route.
+     */
+    public static List<String> getServerURLs(Context context) {
+        List<String> urls = new ArrayList<>();
+        String device = SystemProperties.get(Constants.PROP_DEVICE);
+
+        String serverUrl = context.getString(R.string.updater_server_url);
+        if (serverUrl != null && !serverUrl.isEmpty()) {
+            urls.add(serverUrl.replace("{device}", device));
+        }
+
+        String mirror = context.getString(R.string.updater_server_url_mirror);
+        if (mirror != null && !mirror.isEmpty()) {
+            urls.add(mirror.replace("{device}", device));
+        }
+
+        return urls;
+    }
+
     public static String getUpgradeBlockedURL(Context context) {
         String device = SystemProperties.get(Constants.PROP_DEVICE);
         return context.getString(R.string.blocked_update_info_url, device);
